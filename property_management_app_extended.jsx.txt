@@ -1,0 +1,687 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import { Plus, Home, Users, Wrench, Wallet, FileText, Search, Trash2, Pencil, CheckCircle2, XCircle, Download, UploadCloud } from "lucide-react";
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, LineChart, Line } from "recharts";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+
+// ----------------------
+// Property Management - Extended Starter (v2)
+// Features added per your request:
+// - API integration hooks (stubs) -> replace with your backend URLs
+// - Document uploads (tenancy agreements, utility certs, AST templates)
+// - AST agreement generator (basic template -> backend PDF stub)
+// - Rent reminders & utility certificate reminders (scheduling UI + backend hook)
+// - Dashboard + Payments (Stripe checkout stub)
+// Note: This file is a frontend prototype. Implement a backend with the endpoints
+// used in the `api` object below for production.
+// ----------------------
+
+// --- Utilities ---------------------------------------------------------------
+const uid = () => Math.random().toString(36).slice(2);
+const currency = (n) => new Intl.NumberFormat(undefined, { style: "currency", currency: "GBP" }).format(Number(n || 0));
+const todayISO = () => new Date().toISOString().slice(0, 10);
+
+// --- Simple API abstraction (replace baseUrl with your backend) --------------
+const api = {
+  baseUrl: process.env.NEXT_PUBLIC_API_URL || "https://api.example.com",
+  // GET /properties
+  listProperties: async () => { /* fetch(`${api.baseUrl}/properties`) */ return []; },
+  // POST /upload-document (multipart form-data) -> { id, filename, url, type, propertyId }
+  uploadDocument: async (file, meta = {}) => {
+    // Replace with real upload implementation
+    // Example: using fetch with FormData -> POST /documents
+    return { id: uid(), filename: file.name, url: URL.createObjectURL(file), type: meta.type || "other", propertyId: meta.propertyId || null };
+  },
+  // POST /create-reminder -> { id }
+  createReminder: async (payload) => ({ id: uid(), ...payload }),
+  // POST /create-payment-session -> { checkoutUrl }
+  createPaymentSession: async (payment) => ({ checkoutUrl: "https://checkout.example.com/" + uid() }),
+  // POST /generate-ast -> returns generated AST document metadata
+  generateAST: async (payload) => ({ id: uid(), filename: `AST-${payload.tenantName.replace(/\s+/g, "_")}.pdf`, url: "/generated/ast-sample.pdf" }),
+};
+
+// --- Starter Local State + Seed ---------------------------------------------
+const SEED = {
+  properties: [
+    { id: uid(), name: "Flat 2B, Maple Court", address: "12 Maple St, Leeds LS1", units: 1, purchasePrice: 185000, rent: 950, status: "Occupied" },
+    { id: uid(), name: "The Oaks House", address: "7 Oak Ave, Manchester M14", units: 3, purchasePrice: 325000, rent: 1450, status: "Vacant" },
+  ],
+  tenants: [
+    { id: uid(), name: "Amelia Wright", email: "amelia@example.com", phone: "+44 7444 000111", propertyId: null },
+  ],
+  leases: [
+    { id: uid(), tenantId: null, tenantName: "Amelia Wright", propertyId: null, propertyName: "Flat 2B, Maple Court", startDate: todayISO(), endDate: "2026-08-31", rent: 950, status: "Active" },
+  ],
+  documents: [],
+  reminders: [],
+  payments: [],
+};
+
+function useLocalState(key, initial) {
+  const [state, setState] = useState(() => {
+    try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : initial; } catch { return initial; }
+  });
+  useEffect(() => { try { localStorage.setItem(key, JSON.stringify(state)); } catch {} }, [key, state]);
+  return [state, setState];
+}
+
+// --- Main App ---------------------------------------------------------------
+export default function PropertyManagementApp() {
+  const [properties, setProperties] = useLocalState("pm_properties", SEED.properties);
+  const [tenants, setTenants] = useLocalState("pm_tenants", SEED.tenants);
+  const [leases, setLeases] = useLocalState("pm_leases", SEED.leases);
+  const [documents, setDocuments] = useLocalState("pm_documents", SEED.documents);
+  const [reminders, setReminders] = useLocalState("pm_reminders", SEED.reminders);
+  const [payments, setPayments] = useLocalState("pm_payments", SEED.payments);
+  const [q, setQ] = useState("");
+
+  // KPIs
+  const kpis = useMemo(() => {
+    const monthlyRent = leases.filter(l => l.status === "Active").reduce((s, l) => s + Number(l.rent || 0), 0);
+    const vacancy = properties.filter(p => p.status === "Vacant").length;
+    const openTickets = reminders.filter(r => r.type === "maintenance" && r.status === "open").length;
+    const collected = payments.filter(p => p.date?.slice(0,7) === (new Date().toISOString().slice(0,7)) && p.status === "Cleared").reduce((s, p) => s + Number(p.amount || 0), 0);
+    return { monthlyRent, vacancy, openTickets, collected };
+  }, [leases, properties, reminders, payments]);
+
+  // revenue data for charts
+  const revenueByMonth = useMemo(() => {
+    const map = new Map();
+    for (const p of payments) {
+      const k = (p.date || todayISO()).slice(0,7);
+      map.set(k, (map.get(k) || 0) + Number(p.amount || 0));
+    }
+    return Array.from(map.entries()).sort(([a],[b]) => a.localeCompare(b)).map(([month, total]) => ({ month, total }));
+  }, [payments]);
+
+  // Search helper
+  const filtered = (items, keys) => items.filter(it => keys.some(k => String(it[k]||"").toLowerCase().includes(q.toLowerCase())));
+
+  // Document upload
+  const handleUpload = async (file, meta) => {
+    const doc = await api.uploadDocument(file, meta);
+    setDocuments(d => [{ ...doc, uploadedAt: todayISO(), reminderFor: meta?.reminderFor || null }, ...d]);
+    return doc;
+  };
+
+  // Create reminder (rent due, certificate due)
+  const createReminder = async (payload) => {
+    const created = await api.createReminder(payload);
+    setReminders(r => [{ id: created.id, ...payload, status: "open" }, ...r]);
+    return created;
+  };
+
+  // Payments -> create payment session (Stripe / provider)
+  const pay = async ({ tenantName, propertyName, amount }) => {
+    const session = await api.createPaymentSession({ tenantName, propertyName, amount });
+    // In production redirect to session.checkoutUrl
+    window.open(session.checkoutUrl, "_blank");
+  };
+
+  // Generate AST agreement (backend should render PDF)
+  const generateAST = async (payload) => {
+    const doc = await api.generateAST(payload);
+    setDocuments(d => [{ ...doc, uploadedAt: todayISO(), type: "AST" }, ...d]);
+    return doc;
+  };
+
+  // Export JSON backup
+  const exportJSON = () => {
+    const blob = new Blob([JSON.stringify({ properties, tenants, leases, documents, reminders, payments }, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a"); a.href = url; a.download = `pm-data-${todayISO()}.json`; a.click(); URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-slate-50 to-white">
+      <header className="sticky top-0 z-20 backdrop-blur bg-white/70 border-b">
+        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center gap-3">
+          <Home className="w-6 h-6" />
+          <h1 className="text-xl font-semibold">Property Manager — Extended</h1>
+          <div className="ml-auto flex items-center gap-2">
+            <div className="relative">
+              <Search className="w-4 h-4 absolute left-2 top-2.5" />
+              <Input value={q} onChange={e=>setQ(e.target.value)} placeholder="Search properties, tenants, documents…" className="pl-8 w-72" />
+            </div>
+            <Button variant="outline" onClick={exportJSON}><Download className="w-4 h-4 mr-2"/>Export</Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto p-4 space-y-6">
+        <section className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <KpiCard title="Monthly Rent" value={currency(kpis.monthlyRent)} icon={<Wallet className="w-5 h-5"/>} />
+          <KpiCard title="Vacant Units" value={kpis.vacancy} icon={<Home className="w-5 h-5"/>} />
+          <KpiCard title="Open Reminders" value={kpis.openTickets} icon={<Wrench className="w-5 h-5"/>} />
+          <KpiCard title="Collected (month)" value={currency(kpis.collected)} icon={<CheckCircle2 className="w-5 h-5"/>} />
+        </section>
+
+        <Tabs defaultValue="properties" className="w-full">
+          <TabsList className="grid grid-cols-2 md:grid-cols-6 gap-2">
+            <TabsTrigger value="properties">Properties</TabsTrigger>
+            <TabsTrigger value="tenants">Tenants</TabsTrigger>
+            <TabsTrigger value="leases">Leases</TabsTrigger>
+            <TabsTrigger value="documents">Documents</TabsTrigger>
+            <TabsTrigger value="reminders">Reminders</TabsTrigger>
+            <TabsTrigger value="payments">Payments</TabsTrigger>
+          </TabsList>
+
+          <TabsContent value="properties">
+            <EntitySection
+              title="Properties"
+              subtitle="Manage your buildings and units"
+              icon={<Home className="w-4 h-4"/>}
+              headers={["Name","Address","Units","Rent (guide)","Status","Actions"]}
+              rows={filtered(properties, ["name","address","status"]).map(p => [
+                <div className="font-medium" key={p.id+"n"}>{p.name}</div>,
+                p.address,
+                p.units,
+                currency(p.rent),
+                <StatusBadge key={p.id+"s"} status={p.status} />,
+                <RowActions key={p.id+"a"} onEdit={(values)=>{ setProperties(list => list.map(x => x.id===p.id? {...x, ...values}: x)) }} onDelete={()=>setProperties(list=>list.filter(x=>x.id!==p.id))} initial={p} fields=[
+                  { name: "name", label: "Name" },
+                  { name: "address", label: "Address" },
+                  { name: "units", label: "Units", type: "number" },
+                  { name: "purchasePrice", label: "Purchase Price", type: "number" },
+                  { name: "rent", label: "Guide Monthly Rent", type: "number" },
+                  { name: "status", label: "Status", type: "select", options: ["Occupied","Vacant","Under Repair"] },
+                ]} />
+              ])}
+              onCreate={(values)=> setProperties(list=>[{ id: uid(), ...values }, ...list])}
+              createFields=[
+                { name: "name", label: "Name" },
+                { name: "address", label: "Address" },
+                { name: "units", label: "Units", type: "number" },
+                { name: "purchasePrice", label: "Purchase Price", type: "number" },
+                { name: "rent", label: "Guide Monthly Rent", type: "number" },
+                { name: "status", label: "Status", type: "select", options: ["Occupied","Vacant","Under Repair"] },
+              ]
+            />
+          </TabsContent>
+
+          <TabsContent value="tenants">
+            <EntitySection
+              title="Tenants"
+              subtitle="Contact details and assignments"
+              icon={<Users className="w-4 h-4"/>}
+              headers={["Name","Email","Phone","Assigned Property","Actions"]}
+              rows={filtered(tenants,["name","email","phone"]).map(t=>[
+                <div className="font-medium" key={t.id+"n"}>{t.name}</div>,
+                t.email,
+                t.phone,
+                t.propertyId ? (properties.find(p=>p.id===t.propertyId)?.name || "-") : "-",
+                <RowActions key={t.id+"a"} onEdit={(values)=>{ setTenants(list => list.map(x => x.id===t.id? {...x, ...values}: x)) }} onDelete={()=>setTenants(list=>list.filter(x=>x.id!==t.id))} initial={t} fields=[
+                  { name: "name", label: "Name" },
+                  { name: "email", label: "Email" },
+                  { name: "phone", label: "Phone" },
+                  { name: "propertyId", label: "Assign Property", type: "select", options: [{label:"— None —", value:""}, ...properties.map(p=>({label:p.name, value:p.id}))] },
+                ]} />
+              ])}
+              onCreate={(values)=> setTenants(list=>[{ id: uid(), ...values }, ...list])}
+              createFields=[
+                { name: "name", label: "Name" },
+                { name: "email", label: "Email" },
+                { name: "phone", label: "Phone" },
+                { name: "propertyId", label: "Assign Property", type: "select", options: [{label:"— None —", value:""}, ...properties.map(p=>({label:p.name, value:p.id}))] },
+              ]
+            />
+          </TabsContent>
+
+          <TabsContent value="leases">
+            <EntitySection
+              title="Leases"
+              subtitle="Track terms, rent, and dates"
+              icon={<FileText className="w-4 h-4"/>}
+              headers={["Tenant","Property","Start","End","Rent","Status","Actions"]}
+              rows={filtered(leases,["tenantName","propertyName","status"]).map(l=>[
+                l.tenantName,
+                l.propertyName,
+                l.startDate,
+                l.endDate,
+                currency(l.rent),
+                <StatusBadge key={l.id+"s"} status={l.status} />,
+                <div className="flex items-center gap-2">
+                  <RowActions onEdit={(values)=>{ setLeases(list => list.map(x => x.id===l.id? {...x, ...values}: x)) }} onDelete={()=>setLeases(list=>list.filter(x=>x.id!==l.id))} initial={l} fields=[
+                    { name: "tenantName", label: "Tenant" },
+                    { name: "propertyName", label: "Property" },
+                    { name: "startDate", label: "Start Date", type:"date" },
+                    { name: "endDate", label: "End Date", type:"date" },
+                    { name: "rent", label: "Monthly Rent", type:"number" },
+                    { name: "status", label: "Status", type:"select", options:["Active","Ending","Terminated"] },
+                  ]} />
+                  <Button size="sm" onClick={()=> generateAST({ tenantName: l.tenantName, propertyName: l.propertyName, startDate: l.startDate, endDate: l.endDate, rent: l.rent }).then(()=>alert('AST generated (placeholder)'))}>Generate AST</Button>
+                </div>
+              ])}
+              onCreate={(values)=> setLeases(list=>[{ id: uid(), ...values }, ...list])}
+              createFields=[
+                { name: "tenantName", label: "Tenant" },
+                { name: "propertyName", label: "Property" },
+                { name: "startDate", label: "Start Date", type:"date" },
+                { name: "endDate", label: "End Date", type:"date" },
+                { name: "rent", label: "Monthly Rent", type:"number" },
+                { name: "status", label: "Status", type:"select", options:["Active","Ending","Terminated"] },
+              ]
+            />
+          </TabsContent>
+
+          <TabsContent value="documents">
+            <Card className="rounded-2xl">
+              <CardHeader>
+                <div className="flex items-center gap-2"><FileText className="w-4 h-4"/><CardTitle>Documents</CardTitle></div>
+                <CardDescription>Upload tenancy agreements, utility certificates and ASTs</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <UploadPanel onUpload={handleUpload} properties={properties} />
+                <div className="mt-6">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>File</TableHead>
+                        <TableHead>Type</TableHead>
+                        <TableHead>Property</TableHead>
+                        <TableHead>Uploaded</TableHead>
+                        <TableHead>Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {documents.map(d => (
+                        <TableRow key={d.id}>
+                          <TableCell><a href={d.url} target="_blank" rel="noreferrer" className="underline">{d.filename}</a></TableCell>
+                          <TableCell>{d.type}</TableCell>
+                          <TableCell>{d.propertyId ? properties.find(p=>p.id===d.propertyId)?.name : "—"}</TableCell>
+                          <TableCell>{d.uploadedAt}</TableCell>
+                          <TableCell><Button size="icon" onClick={()=>navigator.clipboard?.writeText(d.url)}>Copy URL</Button></TableCell>
+                        </TableRow>
+                      ))}
+                      {documents.length===0 && (
+                        <TableRow><TableCell colSpan={5} className="text-center py-8">No documents uploaded yet.</TableCell></TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="reminders">
+            <Card className="rounded-2xl">
+              <CardHeader>
+                <div className="flex items-center gap-2"><Wrench className="w-4 h-4"/><CardTitle>Reminders</CardTitle></div>
+                <CardDescription>Rent reminders, utility certificate renewals</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <CreateReminderForm properties={properties} onCreate={createReminder} />
+                <div className="mt-4">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Type</TableHead>
+                        <TableHead>Notes</TableHead>
+                        <TableHead>Property</TableHead>
+                        <TableHead>Due</TableHead>
+                        <TableHead>Status</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {reminders.map(r => (
+                        <TableRow key={r.id}>
+                          <TableCell>{r.type}</TableCell>
+                          <TableCell>{r.notes}</TableCell>
+                          <TableCell>{r.propertyId ? properties.find(p=>p.id===r.propertyId)?.name : "—"}</TableCell>
+                          <TableCell>{r.dueDate}</TableCell>
+                          <TableCell><StatusBadge status={r.status === 'open' ? 'Open' : 'Closed'} /></TableCell>
+                        </TableRow>
+                      ))}
+                      {reminders.length===0 && (
+                        <TableRow><TableCell colSpan={5} className="text-center py-8">No reminders set.</TableCell></TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          <TabsContent value="payments">
+            <Card className="rounded-2xl">
+              <CardHeader>
+                <div className="flex items-center gap-2"><Wallet className="w-4 h-4"/><CardTitle>Payments</CardTitle></div>
+                <CardDescription>Record payments or launch checkout</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <PaymentsPanel properties={properties} tenants={tenants} onPay={pay} onRecord={(p)=>setPayments(list=>[{ id: uid(), ...p }, ...list])} />
+                <div className="mt-6">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Date</TableHead>
+                        <TableHead>Tenant</TableHead>
+                        <TableHead>Property</TableHead>
+                        <TableHead>Amount</TableHead>
+                        <TableHead>Method</TableHead>
+                        <TableHead>Status</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {payments.map(p => (
+                        <TableRow key={p.id}>
+                          <TableCell>{p.date}</TableCell>
+                          <TableCell>{p.tenantName}</TableCell>
+                          <TableCell>{p.propertyName}</TableCell>
+                          <TableCell>{currency(p.amount)}</TableCell>
+                          <TableCell>{p.method}</TableCell>
+                          <TableCell><StatusBadge status={p.status} /></TableCell>
+                        </TableRow>
+                      ))}
+                      {payments.length===0 && <TableRow><TableCell colSpan={6} className="text-center py-8">No payments recorded.</TableCell></TableRow>}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Revenue by Month</CardTitle>
+                  <CardDescription>Based on recorded payments</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="h-64">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={revenueByMonth}>
+                        <CartesianGrid strokeDasharray="3 3" />
+                        <XAxis dataKey="month" />
+                        <YAxis />
+                        <Tooltip />
+                        <Bar dataKey="total" />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>Rent vs Collected (This Year)</CardTitle>
+                  <CardDescription>Active leases vs cleared payments</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="h-64">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <LineChart data={revenueByMonth}>
+                        <CartesianGrid strokeDasharray="3 3" />
+                        <XAxis dataKey="month" />
+                        <YAxis />
+                        <Tooltip />
+                        <Line type="monotone" dataKey="total" />
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </CardContent>
+              </Card>
+            </div>
+          </TabsContent>
+        </Tabs>
+      </main>
+
+      <footer className="max-w-7xl mx-auto px-4 py-10 text-xs text-slate-500">Built with ❤️ — connect this UI to a backend to make it production ready.</footer>
+    </div>
+  );
+}
+
+// ------------------------- Helper Components -------------------------------
+function KpiCard({ title, value, icon }) {
+  return (
+    <Card className="rounded-2xl shadow-sm">
+      <CardHeader className="flex flex-row items-center justify-between pb-2">
+        <CardTitle className="text-sm font-medium text-slate-500">{title}</CardTitle>
+        <div className="text-slate-600">{icon}</div>
+      </CardHeader>
+      <CardContent>
+        <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="text-2xl font-semibold">{value}</motion.div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function StatusBadge({ status }) {
+  const styles = {
+    Vacant: "bg-amber-100 text-amber-800",
+    Occupied: "bg-emerald-100 text-emerald-800",
+    "Under Repair": "bg-indigo-100 text-indigo-800",
+    Open: "bg-rose-100 text-rose-800",
+    Assigned: "bg-sky-100 text-sky-800",
+    Closed: "bg-slate-100 text-slate-800",
+    Active: "bg-emerald-100 text-emerald-800",
+    Ending: "bg-amber-100 text-amber-800",
+    Terminated: "bg-slate-200 text-slate-700",
+    Cleared: "bg-emerald-100 text-emerald-800",
+    Pending: "bg-amber-100 text-amber-800",
+    Failed: "bg-rose-100 text-rose-800",
+  };
+  return <span className={`px-2.5 py-1 rounded-2xl text-xs font-medium ${styles[status]||"bg-slate-100"}`}>{status}</span>;
+}
+
+function EntitySection({ title, subtitle, icon, headers, rows, onCreate, createFields }) {
+  return (
+    <Card className="rounded-2xl">
+      <CardHeader className="flex flex-row items-center gap-2">
+        <div className="flex items-center gap-2">{icon}<CardTitle>{title}</CardTitle></div>
+        <CardDescription className="ml-auto">{subtitle}</CardDescription>
+        <CreateDialog onCreate={onCreate} fields={createFields} />
+      </CardHeader>
+      <CardContent>
+        <Table>
+          <TableCaption className="text-left">{rows?.length || 0} records</TableCaption>
+          <TableHeader>
+            <TableRow>{headers.map((h,i)=>(<TableHead key={i}>{h}</TableHead>))}</TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.length ? rows.map((cols,i)=>(<TableRow key={i} className="hover:bg-slate-50">{cols.map((c,j)=>(<TableCell key={j}>{c}</TableCell>))}</TableRow>)) : (<TableRow><TableCell colSpan={headers.length} className="text-center text-slate-500 py-10">No data yet — use “New” to add your first record.</TableCell></TableRow>)}
+          </TableBody>
+        </Table>
+      </CardContent>
+    </Card>
+  );
+}
+
+function CreateDialog({ fields, onCreate }) {
+  const [open, setOpen] = useState(false);
+  const [values, setValues] = useState({});
+  const submit = () => { onCreate(values); setValues({}); setOpen(false); };
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild><Button className="rounded-2xl"><Plus className="w-4 h-4 mr-2"/>New</Button></DialogTrigger>
+      <DialogContent className="rounded-2xl">
+        <DialogHeader><DialogTitle>Create</DialogTitle></DialogHeader>
+        <Form fields={fields} values={values} setValues={setValues} />
+        <div className="flex justify-end gap-2 mt-4"><Button variant="outline" onClick={()=>setOpen(false)}>Cancel</Button><Button onClick={submit}>Save</Button></div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function RowActions({ initial, fields, onEdit, onDelete }) {
+  const [open, setOpen] = useState(false);
+  const [values, setValues] = useState(initial);
+  const submit = () => { onEdit(values); setOpen(false); };
+  return (
+    <div className="flex items-center gap-2">
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger asChild><Button size="icon" variant="ghost" className="rounded-full" title="Edit"><Pencil className="w-4 h-4"/></Button></DialogTrigger>
+        <DialogContent className="rounded-2xl">
+          <DialogHeader><DialogTitle>Edit</DialogTitle></DialogHeader>
+          <Form fields={fields} values={values} setValues={setValues} />
+          <div className="flex justify-end gap-2 mt-4"><Button variant="outline" onClick={()=>setOpen(false)}>Cancel</Button><Button onClick={submit}>Update</Button></div>
+        </DialogContent>
+      </Dialog>
+      <Button size="icon" variant="ghost" className="rounded-full" title="Delete" onClick={onDelete}><Trash2 className="w-4 h-4"/></Button>
+    </div>
+  );
+}
+
+function Form({ fields, values, setValues }) {
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {fields.map((f) => (
+        <div key={f.name} className="space-y-2">
+          <Label htmlFor={f.name}>{f.label}</Label>
+          {f.type === "select" ? (
+            <Select value={String(values[f.name] ?? (f.options?.[0]?.value ?? f.options?.[0] ?? ""))} onValueChange={(v)=>setValues(vs=>({ ...vs, [f.name]: v }))}>
+              <SelectTrigger id={f.name} className="rounded-xl"><SelectValue/></SelectTrigger>
+              <SelectContent>{f.options?.map((opt,i)=>(<SelectItem key={i} value={typeof opt === 'string' ? opt : opt.value}>{typeof opt === 'string' ? opt : opt.label}</SelectItem>))}</SelectContent>
+            </Select>
+          ) : (
+            <Input id={f.name} type={f.type || "text"} defaultValue={f.defaultValue} value={values[f.name] ?? ""} onChange={(e)=>setValues(vs=>({ ...vs, [f.name]: f.type === 'number' ? Number(e.target.value) : e.target.value }))} className="rounded-xl" />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function UploadPanel({ onUpload, properties }) {
+  const [file, setFile] = useState(null);
+  const [type, setType] = useState("AST");
+  const [propertyId, setPropertyId] = useState("");
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+      <div>
+        <Label>File</Label>
+        <Input type="file" onChange={(e)=>setFile(e.target.files?.[0] ?? null)} />
+      </div>
+      <div>
+        <Label>Type</Label>
+        <Select value={type} onValueChange={v=>setType(v)}>
+          <SelectTrigger className="rounded-xl"><SelectValue/></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="AST">AST (tenancy agreement)</SelectItem>
+            <SelectItem value="UtilityCert">Utility Certificate</SelectItem>
+            <SelectItem value="Other">Other</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+      <div>
+        <Label>Property</Label>
+        <Select value={propertyId} onValueChange={v=>setPropertyId(v)}>
+          <SelectTrigger className="rounded-xl"><SelectValue/></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="">— None —</SelectItem>
+            {properties.map(p=>(<SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="flex gap-2">
+        <Button onClick={()=>{ if(!file) return alert('Select a file'); onUpload(file, { type, propertyId }).then(()=>{ setFile(null); alert('Uploaded (placeholder)'); });}}><UploadCloud className="w-4 h-4 mr-2"/>Upload</Button>
+      </div>
+    </div>
+  );
+}
+
+function CreateReminderForm({ properties, onCreate }) {
+  const [type, setType] = useState("rent");
+  const [propertyId, setPropertyId] = useState("");
+  const [notes, setNotes] = useState("");
+  const [dueDate, setDueDate] = useState(todayISO());
+  const submit = () => { if(!dueDate) return alert('Pick a due date'); onCreate({ type, propertyId, notes, dueDate }).then(()=>{ setNotes(''); setDueDate(todayISO()); alert('Reminder created (placeholder)'); }); };
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-6 gap-4 items-end">
+      <div>
+        <Label>Type</Label>
+        <Select value={type} onValueChange={v=>setType(v)}>
+          <SelectTrigger className="rounded-xl"><SelectValue/></SelectTrigger>
+          <SelectContent><SelectItem value="rent">Rent reminder</SelectItem><SelectItem value="utility">Utility certificate</SelectItem><SelectItem value="maintenance">Maintenance</SelectItem></SelectContent>
+        </Select>
+      </div>
+      <div>
+        <Label>Property</Label>
+        <Select value={propertyId} onValueChange={v=>setPropertyId(v)}>
+          <SelectTrigger className="rounded-xl"><SelectValue/></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="">— None —</SelectItem>
+            {properties.map(p=>(<SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div className="md:col-span-2">
+        <Label>Notes</Label>
+        <Input value={notes} onChange={e=>setNotes(e.target.value)} />
+      </div>
+      <div>
+        <Label>Due date</Label>
+        <Input type="date" value={dueDate} onChange={e=>setDueDate(e.target.value)} />
+      </div>
+      <div className="flex items-center">
+        <Button onClick={submit}>Create Reminder</Button>
+      </div>
+    </div>
+  );
+}
+
+function PaymentsPanel({ properties, tenants, onPay, onRecord }) {
+  const [tenantId, setTenantId] = useState("");
+  const [propertyId, setPropertyId] = useState("");
+  const [amount, setAmount] = useState(0);
+  const [method, setMethod] = useState("Card");
+  const launch = () => {
+    const tenant = tenants.find(t=>t.id===tenantId);
+    const property = properties.find(p=>p.id===propertyId);
+    if(!tenant || !property) return alert('Select tenant and property');
+    onPay({ tenantName: tenant.name, propertyName: property.name, amount });
+  };
+  const record = () => {
+    const tenant = tenants.find(t=>t.id===tenantId);
+    const property = properties.find(p=>p.id===propertyId);
+    if(!tenant || !property) return alert('Select tenant and property');
+    onRecord({ id: uid(), date: todayISO(), tenantName: tenant.name, propertyName: property.name, amount, method, status: 'Cleared' });
+    alert('Recorded locally');
+  };
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-6 gap-4 items-end">
+      <div>
+        <Label>Tenant</Label>
+        <Select value={tenantId} onValueChange={v=>setTenantId(v)}>
+          <SelectTrigger className="rounded-xl"><SelectValue/></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="">— Select —</SelectItem>
+            {tenants.map(t=>(<SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div>
+        <Label>Property</Label>
+        <Select value={propertyId} onValueChange={v=>setPropertyId(v)}>
+          <SelectTrigger className="rounded-xl"><SelectValue/></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="">— Select —</SelectItem>
+            {properties.map(p=>(<SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>))}
+          </SelectContent>
+        </Select>
+      </div>
+      <div>
+        <Label>Amount</Label>
+        <Input type="number" value={amount} onChange={e=>setAmount(Number(e.target.value))} />
+      </div>
+      <div>
+        <Label>Method</Label>
+        <Select value={method} onValueChange={v=>setMethod(v)}>
+          <SelectTrigger className="rounded-xl"><SelectValue/></SelectTrigger>
+          <SelectContent><SelectItem value="Card">Card</SelectItem><SelectItem value="Bank Transfer">Bank Transfer</SelectItem><SelectItem value="Cash">Cash</SelectItem></SelectContent>
+        </Select>
+      </div>
+      <div className="flex gap-2">
+        <Button onClick={launch}>Open Checkout</Button>
+        <Button variant="outline" onClick={record}>Record</Button>
+      </div>
+    </div>
+  );
+}
